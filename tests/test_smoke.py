@@ -9,8 +9,8 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import llm  # noqa: E402
-import text_builder as tb  # noqa: E402
+from app import fairness, llm  # noqa: E402
+from app import text_builder as tb  # noqa: E402
 
 SAMPLE = {
     "professional_summary": "Senior backend engineer with 8 years building payments systems.",
@@ -51,9 +51,10 @@ def test_resume_skills_flatten():
     assert len(skills) == len(set(lower))
 
 
-def test_build_resume_text_contains_key_fields():
-    text = tb.build_resume_text(SAMPLE, "Jane Doe")
-    assert "Jane Doe" in text
+def test_build_resume_text_contains_key_fields_but_not_the_name():
+    analysis = {**SAMPLE, "professional_summary": "Jane Doe is a senior engineer; she led payments."}
+    text = tb.build_resume_text(analysis, "Jane Doe")
+    assert "Jane" not in text and "Doe" not in text and " she " not in text
     assert "Senior" in text
     assert "Python" in text
     assert "Skills:" in text
@@ -62,6 +63,7 @@ def test_build_resume_text_contains_key_fields():
 def test_build_resume_summary_bounded():
     summary = tb.build_resume_summary(SAMPLE, "Jane Doe")
     assert summary
+    assert "Jane" not in summary
     assert len(summary) <= 1200
 
 
@@ -107,7 +109,7 @@ def test_rerank_batches_and_survives_a_failed_batch(monkeypatch):
                     "matched_skills": [], "missing_skills": [], "rationale": None} for i in ids}
 
     monkeypatch.setattr(llm, "_rerank_batch", fake_batch)
-    from config import get_settings
+    from app.config import get_settings
 
     monkeypatch.setattr(get_settings(), "rerank_batch", 5)
     cands = [{"id": f"c{i}", "name": None, "summary": "", "skills": []} for i in range(12)]
@@ -129,30 +131,105 @@ META = {
 
 
 def test_scope_mask_unscoped_sees_everything():
-    from vectorstores.base import scope_mask
+    from app.vectorstores.base import scope_mask
 
     assert scope_mask(IDS, META, None, None) == [True, True, True]
 
 
 def test_scope_mask_by_source_excludes_the_other_application():
-    from vectorstores.base import scope_mask
+    from app.vectorstores.base import scope_mask
 
     assert scope_mask(IDS, META, "truecopy", None) == [True, True, False]
 
 
 def test_scope_mask_by_owner_is_per_user():
-    from vectorstores.base import scope_mask
+    from app.vectorstores.base import scope_mask
 
     assert scope_mask(IDS, META, "truecopy", "user-1") == [True, False, False]
 
 
 def test_scope_mask_untagged_records_match_no_scope():
-    from vectorstores.base import scope_mask
+    from app.vectorstores.base import scope_mask
 
     # Anything stored before scoping existed carries neither tag, so a scoped
     # query must not pick it up.
     assert scope_mask(["x.pdf"], {"x.pdf": {}}, "truecopy", None) == [False]
     assert scope_mask(["x.pdf"], {"x.pdf": {}}, None, "user-1") == [False]
+
+
+# ── Blind, skills-based scoring ─────────────────────────────────────────────
+
+def test_redact_strips_identity_and_protected_attributes():
+    raw = (
+        "Doe, Jane | jane.doe@mail.com | +1 (555) 123-4567 | linkedin.com/in/jd https://jd.dev | "
+        "Age: 41 | Marital status: married | She built race-condition-free APIs, 2015 - 2020."
+    )
+    out = fairness.redact(raw, "Jane Doe")
+    for leaked in ("Jane", "Doe", "@", "555", "https://", "41", "married", "She "):
+        assert leaked not in out, leaked
+    # Job-relevant content survives, including date ranges and hyphenated terms.
+    assert "race-condition-free APIs" in out
+    assert "2015 - 2020" in out
+    assert "They built" in out or "they built" in out
+
+
+def test_skill_coverage_normalises_and_knows_unknown():
+    assert fairness.skill_coverage(["Python", "Node.js", "AWS", "Kafka"], ["python", "NodeJS", "aws"]) == 0.75
+    assert fairness.skill_coverage([], ["Python"]) is None
+    # A raw-text resume has no skill list: unknown, not 0%.
+    assert fairness.skill_coverage(["Python"], []) is None
+
+
+def test_rerank_prompt_is_anonymous_and_maps_aliases_back(monkeypatch):
+    import asyncio
+
+    seen = {}
+
+    async def fake_chat(system, user, **kw):
+        seen["user"] = user
+        return {"results": [
+            {"id": "C1", "fit_score": 90, "verdict": "strong"},
+            {"id": "C2", "fit_score": 40, "verdict": "weak"},
+            {"id": "resume-bank/jane-doe.pdf", "fit_score": 100},  # invented id: ignored
+        ]}
+
+    monkeypatch.setattr(llm, "_chat_json", fake_chat)
+    cands = [
+        {"id": "resume-bank/jane-doe.pdf", "summary": "Python", "skills": ["Python"]},
+        {"id": "resume-bank/john-roe.pdf", "summary": "Java", "skills": ["Java"]},
+    ]
+    out = asyncio.run(llm._rerank_batch("job", ["Python"], cands))
+    assert "jane" not in seen["user"] and "john" not in seen["user"]
+    assert out["resume-bank/jane-doe.pdf"]["fit_score"] == 90
+    assert out["resume-bank/john-roe.pdf"]["fit_score"] == 40
+
+
+def test_blend_drops_missing_signals_instead_of_zeroing(monkeypatch):
+    from app import matcher
+    from app.config import get_settings
+
+    s = get_settings()
+    monkeypatch.setattr(s, "sim_weight", 0.25)
+    monkeypatch.setattr(s, "skill_weight", 0.25)
+    monkeypatch.setattr(s, "llm_weight", 0.5)
+    assert matcher._blend(0.8, 1.0, 60) == 75           # 20 + 25 + 30
+    assert matcher._blend(0.8, None, 60) == 67          # (20 + 30) / 0.75
+    assert matcher._blend(None, 0.5, None) == 50        # coverage alone
+
+
+def test_auth_fails_closed_without_a_configured_key(monkeypatch):
+    import asyncio
+
+    import pytest
+    from fastapi import HTTPException
+
+    from app.auth import require_api_key
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "api_key", "")
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(require_api_key("anything"))
+    assert e.value.status_code == 503
 
 
 if __name__ == "__main__":

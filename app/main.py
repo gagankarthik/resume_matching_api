@@ -20,14 +20,13 @@ import logging
 import os
 
 import uvicorn
-from fastapi import Depends, FastAPI, File, HTTPException, Query, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Path, Query, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 
-import matcher
-import parser_client
-from auth import require_api_key
-from config import get_settings
-from models import (
+from app import matcher, parser_client
+from app.auth import require_api_key
+from app.config import get_settings
+from app.models import (
     EmbedRequest,
     EmbedResponse,
     ExistsRequest,
@@ -95,16 +94,16 @@ async def embed(req: EmbedRequest):
         return await matcher.embed_and_store(req)
     except Exception as exc:  # noqa: BLE001 — surface a clean 500 to the caller
         logger.exception("embed failed")
-        raise HTTPException(status_code=500, detail=f"Embed failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Embed failed.") from exc
 
 
 @app.post("/ingest", response_model=EmbedResponse, dependencies=[Depends(require_api_key)])
 async def ingest(
     file: UploadFile = File(...),
-    resume_id: str | None = Query(default=None, description="Stable id; defaults to the filename"),
-    candidate_name: str | None = Query(default=None),
-    source: str | None = Query(default="bank"),
-    owner: str | None = Query(default=None, description="Who this resume belongs to; scopes later /match calls"),
+    resume_id: str | None = Query(default=None, max_length=512, description="Stable id; defaults to the filename"),
+    candidate_name: str | None = Query(default=None, max_length=200),
+    source: str | None = Query(default="bank", max_length=100),
+    owner: str | None = Query(default=None, max_length=200, description="Who this resume belongs to; scopes later /match calls"),
     force: bool = Query(default=False, description="Re-index even if already present (default skips = idempotent)"),
 ):
     if not settings.parser_url:
@@ -124,11 +123,15 @@ async def ingest(
         raise HTTPException(status_code=413, detail=f"File too large (max {settings.max_file_mb} MB).")
 
     # 1. Parse via the existing extraction engine.
-    analysis = await parser_client.parse_file(
-        file_bytes,
-        file.filename or "resume",
-        file.content_type or "application/octet-stream",
-    )
+    try:
+        analysis = await parser_client.parse_file(
+            file_bytes,
+            file.filename or "resume",
+            file.content_type or "application/octet-stream",
+        )
+    except Exception as exc:  # noqa: BLE001 — upstream failure, not ours
+        logger.exception("ingest parse failed")
+        raise HTTPException(status_code=502, detail="Resume extraction failed.") from exc
     # 2. Embed + store.
     try:
         return await matcher.embed_and_store_analysis(
@@ -140,7 +143,7 @@ async def ingest(
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("ingest store failed")
-        raise HTTPException(status_code=500, detail=f"Ingest failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Ingest failed.") from exc
 
 
 @app.post("/match", response_model=MatchResponse, dependencies=[Depends(require_api_key)])
@@ -158,7 +161,7 @@ async def match(req: MatchRequest):
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("match failed")
-        raise HTTPException(status_code=500, detail=f"Match failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Match failed.") from exc
     return MatchResponse(count=len(candidates), candidates=candidates)
 
 
@@ -174,11 +177,11 @@ async def score(req: ScoreRequest):
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001
         logger.exception("score failed")
-        raise HTTPException(status_code=500, detail=f"Score failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Score failed.") from exc
 
 
 @app.get("/vectors/{resume_id}/exists", dependencies=[Depends(require_api_key)])
-async def vector_exists(resume_id: str):
+async def vector_exists(resume_id: str = Path(..., max_length=512)):
     return {"resume_id": resume_id, "exists": await matcher.already_indexed(resume_id)}
 
 
@@ -189,14 +192,14 @@ async def vectors_exist(req: ExistsRequest):
 
 
 @app.delete("/vectors/{resume_id}", dependencies=[Depends(require_api_key)])
-async def delete_vector(resume_id: str):
+async def delete_vector(resume_id: str = Path(..., max_length=512)):
     try:
         removed = await matcher.delete_resume(resume_id)
     except Exception as exc:  # noqa: BLE001
         logger.exception("delete failed")
-        raise HTTPException(status_code=500, detail=f"Delete failed: {exc}") from exc
+        raise HTTPException(status_code=500, detail="Delete failed.") from exc
     return {"success": True, "resume_id": resume_id, "removed": removed}
 
 
 if __name__ == "__main__":
-    uvicorn.run("main:app", host="0.0.0.0", port=8001, reload=True)
+    uvicorn.run("app.main:app", host="0.0.0.0", port=8001, reload=True)

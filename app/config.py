@@ -14,7 +14,7 @@ from dotenv import load_dotenv
 
 # Load .env for local dev; in Lambda the vars come from the function config and
 # there is no .env file (load_dotenv is a no-op then).
-load_dotenv(Path(__file__).parent / ".env", override=False)
+load_dotenv(Path(__file__).resolve().parent.parent / ".env", override=False)
 
 
 def _int(name: str, default: int) -> int:
@@ -68,14 +68,16 @@ class Settings:
         # Measured on a 25-candidate pool: one call 18s; 3 × 9 in parallel ~5s.
         self.rerank_batch: int = _int("MATCH_RERANK_BATCH", 3)
         self.rerank_concurrency: int = _int("MATCH_RERANK_CONCURRENCY", 9)
-        # Blend of semantic similarity vs LLM judgment in the final score.
-        # final = sim_weight * cosine*100 + llm_weight * llm_fit_score
-        self.sim_weight: float = _float("MATCH_SIM_WEIGHT", 0.35)
-        self.llm_weight: float = _float("MATCH_LLM_WEIGHT", 0.65)
+        # Relative weights of the final score: semantic similarity, deterministic
+        # required-skill coverage, LLM judgment. Normalised over whichever parts
+        # are present (no job skills → no coverage; failed LLM batch → no verdict).
+        self.sim_weight: float = _float("MATCH_SIM_WEIGHT", 0.25)
+        self.skill_weight: float = _float("MATCH_SKILL_WEIGHT", 0.25)
+        self.llm_weight: float = _float("MATCH_LLM_WEIGHT", 0.5)
 
         # ── Auth ───────────────────────────────────────────────────────────
-        # Shared secret required in the X-API-Key header. Empty = auth disabled
-        # (dev only — always set this in production).
+        # Shared secret required in the X-API-Key header. Empty = every protected
+        # endpoint refuses (fail closed); set it in .env for local dev too.
         self.api_key: str = os.getenv("API_KEY", "")
 
         # ── Existing extraction engine (for /ingest and backfill) ──────────

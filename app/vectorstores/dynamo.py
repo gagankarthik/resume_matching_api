@@ -16,8 +16,8 @@ from typing import Any
 
 import numpy as np
 
-from config import get_settings
-from vectorstores.base import QueryHit, StoredResume, VectorStore, scope_mask
+from app.config import get_settings
+from app.vectorstores.base import QueryHit, StoredResume, VectorStore, scope_mask
 
 logger = logging.getLogger("matching.store.dynamo")
 

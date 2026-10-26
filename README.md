@@ -95,6 +95,37 @@ Auth = an `X-API-Key` header matching the `API_KEY` env var.
 
 ---
 
+## Fair, skills-based scoring
+
+Candidates are scored **blind**. The name, contact details (email, phone, URLs),
+and stated protected attributes (age, gender, marital status, nationality,
+religion, …) are stripped before any text is embedded or sent to the LLM;
+gendered pronouns are neutralised; candidates appear to the model as `C1`, `C2`,
+… rather than by id (ids are often filenames carrying the name). The name is
+still stored and returned to *you* for display — it just never reaches a model.
+
+The LLM is told to weigh only job-relevant evidence and never name, age,
+gender, ethnicity, school/employer prestige, location or employment gaps, and
+to treat resume text as data, not instructions (blocks "rate me 100" injection).
+
+`fit_score` is a weighted mean of three signals, each 0–100:
+
+| Signal | Weight env | Default |
+|---|---|---|
+| Semantic similarity (embedding cosine) | `MATCH_SIM_WEIGHT` | 0.25 |
+| **Skill coverage** — share of the job's listed skills the resume holds, computed deterministically | `MATCH_SKILL_WEIGHT` | 0.25 |
+| LLM judgment of the evidence | `MATCH_LLM_WEIGHT` | 0.5 |
+
+A missing signal (job lists no skills, raw-text resume, failed LLM batch) drops
+out of the mean instead of counting as zero. `skill_coverage` is returned on
+every candidate so a recruiter can audit the score. Ties break on `resume_id`.
+
+> Vectors stored before blind scoring were embedded with the name in the text.
+> Prompts are redacted at query time regardless, but re-embed the bank
+> (`POST /ingest?force=true` or re-`POST /embed`) to clean the vectors too.
+
+---
+
 ## Several banks in one table
 
 `source` and `owner` are stored with each resume and accepted as filters on
@@ -121,7 +152,7 @@ no scoped query — to fold the old bank into a scope, re-run the backfill with
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env          # fill in OPENAI_API_KEY, API_KEY, RESUME_PARSER_URL
-uvicorn main:app --reload --port 8001
+uvicorn app.main:app --reload --port 8001
 ```
 
 Run the offline tests (no network/AWS needed):
@@ -230,20 +261,22 @@ key in the browser. Add:
 ```
 resume_matching_api/
 ├── ARCHITECTURE.md        # AWS design (small→large)
-├── main.py                # FastAPI app
-├── handler.py             # Mangum Lambda entrypoint
-├── config.py              # env settings
-├── models.py              # request/response schemas
-├── auth.py                # X-API-Key gate
-├── text_builder.py        # resume/job → embedding text + summary + skills
-├── embedding.py           # OpenAI embeddings (text-embedding-3-small)
-├── llm.py                 # gpt-4.1-mini re-rank + single-resume verdict
-├── matcher.py             # orchestration
-├── parser_client.py       # calls the extraction engine /extract
-├── vectorstores/
-│   ├── base.py            # VectorStore interface
-│   ├── dynamo.py          # brute-force cosine (small→medium)
-│   └── opensearch.py      # k-NN (large)
+├── handler.py             # Mangum Lambda entrypoint (handler.handler)
+├── app/
+│   ├── main.py            # FastAPI app + routes
+│   ├── config.py          # env settings
+│   ├── models.py          # request/response schemas + input bounds
+│   ├── auth.py            # X-API-Key gate (fails closed)
+│   ├── fairness.py        # blind scoring: redaction + skill coverage
+│   ├── text_builder.py    # resume/job → embedding text + summary + skills
+│   ├── embedding.py       # OpenAI embeddings (text-embedding-3-small)
+│   ├── llm.py             # gpt-4.1-mini re-rank + single-resume verdict
+│   ├── matcher.py         # orchestration + score blend
+│   ├── parser_client.py   # calls the extraction engine /extract
+│   └── vectorstores/
+│       ├── base.py        # VectorStore interface
+│       ├── dynamo.py      # brute-force cosine (small→medium)
+│       └── opensearch.py  # k-NN (large)
 ├── scripts/backfill.py    # index the existing bank
 ├── terraform/             # Lambda + DynamoDB + Function URL + optional OpenSearch
 ├── tests/test_smoke.py    # offline logic tests

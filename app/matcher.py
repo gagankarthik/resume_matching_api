@@ -11,11 +11,11 @@ from __future__ import annotations
 
 import logging
 
-import embedding
-import llm
-import text_builder as tb
-from config import get_settings
-from models import (
+from app import embedding, llm
+from app import text_builder as tb
+from app.config import get_settings
+from app.fairness import redact, skill_coverage
+from app.models import (
     Candidate,
     EmbedRequest,
     EmbedResponse,
@@ -23,7 +23,7 @@ from models import (
     ScoreRequest,
     ScoreResponse,
 )
-from vectorstores import StoredResume, get_store
+from app.vectorstores import StoredResume, get_store
 
 logger = logging.getLogger("matching.matcher")
 
@@ -41,8 +41,8 @@ async def embed_and_store(req: EmbedRequest) -> EmbedResponse:
             owner=req.owner,
         )
 
-    # Raw-text path: embed the text directly, keep a truncated summary.
-    text = (req.text or "").strip()
+    # Raw-text path: embed the anonymised text, keep a truncated summary.
+    text = redact((req.text or "").strip(), req.candidate_name)
     vector = await embedding.embed_text(text)
     store = get_store()
     await store.upsert(
@@ -116,6 +116,23 @@ async def _resolve_job(job: JobInput | None, raw_text: str | None) -> dict:
     return job_dict
 
 
+def _blend(similarity: float | None, coverage: float | None, llm_score: int | None) -> int:
+    """Weighted mean of the signals that are present, 0–100. A missing signal
+    drops out rather than counting as zero, so nobody is penalised for an LLM
+    hiccup or a job that lists no skills."""
+    s = get_settings()
+    parts = [
+        (s.sim_weight, None if similarity is None else similarity * 100),
+        (s.skill_weight, None if coverage is None else coverage * 100),
+        (s.llm_weight, llm_score),
+    ]
+    used = [(w, v) for w, v in parts if v is not None and w > 0]
+    total = sum(w for w, _ in used)
+    if not total:
+        return 0
+    return int(round(max(0.0, min(100.0, sum(w * v for w, v in used) / total))))
+
+
 # ── match: job -> ranked candidates ─────────────────────────────────────────
 
 async def match_job(
@@ -143,8 +160,9 @@ async def match_job(
         return []
 
     # 2. LLM re-rank the shortlist.
+    # Redact here too: rows stored before blind scoring still carry the name.
     cand_payload = [
-        {"id": h.resume_id, "name": h.candidate_name, "summary": h.summary, "skills": h.skills}
+        {"id": h.resume_id, "summary": redact(h.summary, h.candidate_name), "skills": h.skills}
         for h in hits
     ]
     verdicts = await llm.rerank(job_summary, job_skill_list, cand_payload)
@@ -153,15 +171,18 @@ async def match_job(
     candidates: list[Candidate] = []
     for h in hits:
         v = verdicts.get(h.resume_id)
+        coverage = skill_coverage(job_skill_list, h.skills)
+        cov = None if coverage is None else round(coverage, 4)
         if v is None:
-            # LLM dropped this id — fall back to similarity only.
-            fit = int(round(h.similarity * 100))
+            # LLM dropped this id — fall back to similarity + skill coverage.
+            fit = _blend(h.similarity, coverage, None)
             candidates.append(
                 Candidate(
                     resume_id=h.resume_id,
                     candidate_name=h.candidate_name,
                     fit_score=fit,
                     similarity=round(h.similarity, 4),
+                    skill_coverage=cov,
                     qualified=fit >= 60,
                     verdict="possible" if fit >= 60 else "weak",
                     matched_skills=[],
@@ -170,13 +191,13 @@ async def match_job(
                 )
             )
             continue
-        blended = settings.sim_weight * (h.similarity * 100) + settings.llm_weight * v["fit_score"]
         candidates.append(
             Candidate(
                 resume_id=h.resume_id,
                 candidate_name=h.candidate_name,
-                fit_score=int(round(max(0, min(100, blended)))),
+                fit_score=_blend(h.similarity, coverage, v["fit_score"]),
                 similarity=round(h.similarity, 4),
+                skill_coverage=cov,
                 qualified=v["qualified"],
                 verdict=v["verdict"],
                 matched_skills=v["matched_skills"],
@@ -185,7 +206,8 @@ async def match_job(
             )
         )
 
-    candidates.sort(key=lambda c: c.fit_score, reverse=True)
+    # Ties break on resume_id, never on store/insertion order.
+    candidates.sort(key=lambda c: (-c.fit_score, c.resume_id))
     return candidates[:top_k]
 
 
@@ -206,23 +228,25 @@ async def score_one(req: ScoreRequest) -> ScoreResponse:
         resume_summary = tb.build_resume_summary(analysis, candidate_name)
         resume_skills = tb.resume_skills(analysis)
     elif req.text and req.text.strip():
-        resume_summary = req.text.strip()[:1500]
+        resume_summary = redact(req.text.strip(), candidate_name)[:1500]
         resume_skills = []
     elif req.resume_id:
         stored = await get_store().get(req.resume_id)
         if stored is None:
             raise LookupError(f"Resume '{req.resume_id}' not found in the store.")
-        resume_summary = stored.summary
-        resume_skills = stored.skills
         candidate_name = candidate_name or stored.candidate_name
+        resume_summary = redact(stored.summary, candidate_name)
+        resume_skills = stored.skills
     else:  # guarded in the route, but be explicit
         raise ValueError("Provide resume_id, analysis, or text.")
 
     verdict = await llm.score_one(job_summary, job_skill_list, resume_summary, resume_skills)
+    coverage = skill_coverage(job_skill_list, resume_skills)
     return ScoreResponse(
         resume_id=resume_id,
         candidate_name=candidate_name,
-        fit_score=verdict["fit_score"],
+        fit_score=_blend(None, coverage, verdict["fit_score"]),
+        skill_coverage=None if coverage is None else round(coverage, 4),
         qualified=verdict["qualified"],
         verdict=verdict["verdict"],
         matched_skills=verdict["matched_skills"],

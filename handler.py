@@ -1,6 +1,6 @@
 from mangum import Mangum
 
-from main import app
+from app.main import app
 
 # AWS Lambda entrypoint — set the Lambda handler to "handler.handler".
 # Deploy behind a Lambda Function URL (not API Gateway) so /ingest can wait on

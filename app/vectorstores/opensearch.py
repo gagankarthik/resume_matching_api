@@ -10,8 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
-from config import get_settings
-from vectorstores.base import QueryHit, StoredResume, VectorStore
+from app.config import get_settings
+from app.vectorstores.base import QueryHit, StoredResume, VectorStore
 
 logger = logging.getLogger("matching.store.opensearch")
 

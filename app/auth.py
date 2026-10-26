@@ -9,14 +9,14 @@ import hmac
 
 from fastapi import Header, HTTPException
 
-from config import get_settings
+from app.config import get_settings
 
 
 async def require_api_key(x_api_key: str | None = Header(default=None)) -> None:
     settings = get_settings()
-    # Auth disabled (no key configured) — allow. Intended for local dev only.
+    # Fail closed: a deploy that lost its API_KEY must not become an open API.
     if not settings.auth_enabled:
-        return
+        raise HTTPException(status_code=503, detail="Service auth is not configured.")
     # Constant-time compare so we don't leak the key length/prefix via timing.
     if not x_api_key or not hmac.compare_digest(x_api_key, settings.api_key):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")

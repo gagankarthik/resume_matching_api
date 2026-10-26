@@ -5,12 +5,16 @@ embedding, (b) a short human-readable summary shown to the LLM re-ranker, and
 
 We embed a *matching-relevant projection*, not the raw resume — summary, level,
 industry, years, skills, job titles, technologies, degrees, certs — so a resume
-vector and a job vector live in the same semantic space.
+vector and a job vector live in the same semantic space. The candidate's name
+and personal details are deliberately left out (see fairness.py): the match
+must turn on skills and experience, not on who the candidate is.
 """
 from __future__ import annotations
 
 import re
 from typing import Any
+
+from app.fairness import redact
 
 _TAG_RE = re.compile(r"<[^>]+>")
 _WS_RE = re.compile(r"\s+")
@@ -98,15 +102,13 @@ def resume_skills(analysis: dict[str, Any]) -> list[str]:
 # ── Resume → text / summary ─────────────────────────────────────────────────
 
 def build_resume_text(analysis: dict[str, Any], candidate_name: str | None = None) -> str:
-    """The string that gets embedded for a resume."""
+    """The string that gets embedded for a resume. `candidate_name` is used only
+    to scrub the name out of free text — it is never embedded."""
     a = analysis
     analytics = a.get("analytics") or {}
     parts: list[str] = []
 
-    if candidate_name:
-        parts.append(f"Candidate: {candidate_name}")
-
-    summary = _clean(a.get("professional_summary") or a.get("objective"))
+    summary = redact(_clean(a.get("professional_summary") or a.get("objective")), candidate_name)
     if summary:
         parts.append(f"Summary: {summary}")
 
@@ -168,15 +170,13 @@ def build_resume_summary(analysis: dict[str, Any], candidate_name: str | None = 
     a = analysis
     analytics = a.get("analytics") or {}
     bits: list[str] = []
-    if candidate_name:
-        bits.append(candidate_name)
     lvl = _clean(analytics.get("career_level"))
     yrs = analytics.get("total_years_of_experience")
     ind = _clean(analytics.get("primary_industry"))
     head = ", ".join(x for x in [lvl, f"{yrs} yrs" if yrs is not None else "", ind] if x)
     if head:
         bits.append(head)
-    summary = _clean(a.get("professional_summary") or a.get("objective"))
+    summary = redact(_clean(a.get("professional_summary") or a.get("objective")), candidate_name)
     if summary:
         bits.append(summary[:400])
     titles = _dedupe([_clean(e.get("job_title")) for e in (a.get("work_experience") or []) if isinstance(e, dict) and _clean(e.get("job_title"))], 6)

@@ -71,7 +71,7 @@ already uses. No second vendor.
 
 The only part that scales differently by bank size is the **vector store** —
 where resume vectors live and how nearest-neighbour search runs. This is hidden
-behind a `VectorStore` interface (`vectorstores/base.py`) with two
+behind a `VectorStore` interface (`app/vectorstores/base.py`) with two
 implementations, chosen at runtime by `VECTOR_BACKEND`:
 
 ### `VECTOR_BACKEND=dynamodb` — default, for small→medium banks

@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 
-from config import get_settings
+from app.config import get_settings
 
 
 async def parse_file(file_bytes: bytes, file_name: str, content_type: str) -> dict[str, Any]:
