@@ -32,6 +32,9 @@ jobs:
     needs: lint
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    permissions:
+      id-token: write # OIDC sign-in to AWS
+      contents: read
 
     defaults:
       run:
@@ -67,16 +70,12 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          # No access keys: OIDC sign-in to the company account (654654480239).
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # One-time, idempotent: create the Terraform remote-state bucket if it's
-      # missing (the S3 backend cannot create its own bucket). Hardened +
-      # safe to run on every deploy.
-      - name: Bootstrap Terraform state bucket
-        run: bash bootstrap.sh
-
+      # The state bucket is created once, outside CI (terraform/bootstrap.sh);
+      # the deploy role can read and write state but not manage the bucket.
       - uses: hashicorp/setup-terraform@v3
         with:
           terraform_version: ${{ env.TF_VERSION }}

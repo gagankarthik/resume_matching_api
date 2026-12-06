@@ -13,7 +13,7 @@
 set -euo pipefail
 
 REGION="${AWS_REGION:-us-east-2}"
-BUCKET="resume-matching-tfstate"
+BUCKET="oceanblue-shared-prod-tfstate-654654480239"
 
 echo "==> Region: $REGION"
 echo "==> State bucket: $BUCKET"

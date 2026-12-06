@@ -12,9 +12,9 @@ set -uo pipefail
 REGION="${AWS_REGION:-us-east-2}"
 STATE_BUCKET="resume-matching-tfstate"
 PKG_BUCKET="resume-matching-lambda-packages"
-DDB_TABLE="${DDB_TABLE:-oceanblue-resume-vectors}"
-FN_NAME="resume-matching-engine"
-ROLE_NAME="resume-matching-engine-role"
+DDB_TABLE="${DDB_TABLE:-oceanblue-web-prod-resume-vectors}"
+FN_NAME="oceanblue-web-prod-resume-matcher"
+ROLE_NAME="oceanblue-web-prod-resume-matcher-role"
 
 green() { printf "  \033[32m● PRESENT\033[0m  %s\n" "$1"; }
 gray()  { printf "  \033[90m○ absent \033[0m  %s  (Terraform will create)\n" "$1"; }

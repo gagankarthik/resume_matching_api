@@ -38,7 +38,7 @@ variable "use_opensearch" {
 
 variable "ddb_table" {
   type    = string
-  default = "oceanblue-resume-vectors"
+  default = "oceanblue-web-prod-resume-vectors"
 }
 
 variable "ddb_cache_ttl" {

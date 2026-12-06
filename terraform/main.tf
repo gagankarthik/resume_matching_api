@@ -12,8 +12,9 @@ terraform {
   # with terraform/bootstrap.sh (or the command in README.md). Backend blocks
   # cannot use variables, so this name is fixed.
   backend "s3" {
-    bucket       = "resume-matching-tfstate"
-    key          = "lambda/terraform.tfstate"
+    # Company account (654654480239); bucket shared by the OceanBlue stacks, one key each.
+    bucket       = "oceanblue-shared-prod-tfstate-654654480239"
+    key          = "resume-matcher/terraform.tfstate"
     region       = "us-east-2"
     encrypt      = true
     use_lockfile = true # S3-native state locking (no DynamoDB lock table needed)
@@ -23,11 +24,17 @@ terraform {
 provider "aws" {
   region = var.region
 
+  # Refuse to run against any other account (the old personal one included).
+  allowed_account_ids = ["654654480239"]
+
   default_tags {
     tags = {
-      Project     = "resume-matching-engine"
-      ManagedBy   = "terraform"
-      Environment = var.environment
+      Organization = "OceanBlue"
+      Product      = "web"
+      Application  = "resume-matcher"
+      Environment  = "prod"
+      Owner        = "engineering"
+      ManagedBy    = "terraform"
     }
   }
 }
@@ -35,12 +42,18 @@ provider "aws" {
 data "aws_caller_identity" "current" {}
 
 locals {
-  function_name       = "resume-matching-engine"
+  function_name       = "oceanblue-web-prod-resume-matcher"
   opensearch_endpoint = var.use_opensearch ? aws_opensearchserverless_collection.vectors[0].collection_endpoint : var.opensearch_endpoint
   vector_backend      = var.use_opensearch ? "opensearch" : "dynamodb"
 }
 
 # ── DynamoDB: resume vectors (always created; the default store) ─────────────
+
+# Copied from the old account before this stack first ran; adopt it instead of creating it.
+import {
+  to = aws_dynamodb_table.vectors
+  id = "oceanblue-web-prod-resume-vectors"
+}
 
 resource "aws_dynamodb_table" "vectors" {
   name                        = var.ddb_table
@@ -143,7 +156,7 @@ resource "aws_iam_role_policy" "lambda_aoss" {
 # ── S3 bucket for the Lambda zip ─────────────────────────────────────────────
 
 resource "aws_s3_bucket" "packages" {
-  bucket = "resume-matching-lambda-packages"
+  bucket = "oceanblue-web-prod-resume-matcher-packages-654654480239"
 }
 
 resource "aws_s3_bucket_versioning" "packages" {

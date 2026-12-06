@@ -48,7 +48,7 @@ class Settings:
         self.aws_region: str = os.getenv("AWS_REGION", "us-east-2")
 
         # DynamoDB backend
-        self.ddb_table: str = os.getenv("DDB_TABLE", "oceanblue-resume-vectors")
+        self.ddb_table: str = os.getenv("DDB_TABLE", "oceanblue-web-prod-resume-vectors")
         # How long (seconds) a warm Lambda caches the loaded vector matrix before
         # re-scanning the table. Higher = fewer scans, staler results.
         self.ddb_cache_ttl: int = _int("DDB_CACHE_TTL", 300)
