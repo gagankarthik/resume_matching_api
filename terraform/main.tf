@@ -4,7 +4,7 @@ terraform {
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.28" # 6.28+: invoked_via_function_url on aws_lambda_permission
     }
   }
 
@@ -260,6 +260,16 @@ resource "aws_lambda_function" "api" {
 # ── Function URL (no API Gateway) ────────────────────────────────────────────
 # Auth is NONE at the edge; every endpoint is gated in-app by the X-API-Key
 # header (see auth.py). Calls come from the Ocean Blue app server-side.
+
+# Since late 2025 a public Function URL also needs lambda:InvokeFunction, limited to
+# calls that arrive through the URL (never a direct invoke by another AWS account).
+resource "aws_lambda_permission" "url_invoke" {
+  statement_id             = "FunctionURLInvokeAllowPublicAccess"
+  action                   = "lambda:InvokeFunction"
+  function_name            = aws_lambda_function.api.function_name
+  principal                = "*"
+  invoked_via_function_url = true
+}
 
 resource "aws_lambda_function_url" "api" {
   function_name      = aws_lambda_function.api.function_name
